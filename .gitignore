@@ -16,3 +16,11 @@ server/target/
 
 # screenshot render cache
 scripts/screenshots/.demo/
+
+# nix
+.direnv/
+
+# agent plans / results / evidence / handovers (local working notes only)
+/.dsh-switchman/
+/doc/plan/
+/docs/
