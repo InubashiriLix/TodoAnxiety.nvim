@@ -142,12 +142,47 @@ function M:record(id, before)
     if not after or same_business(before, after) then
         return
     end
-    table.insert(self.undo_stack, {
+    local entry = {
         id = id,
         before = capture(before),
         after = capture(after),
         expected_revision = after.sync_revision,
-    })
+    }
+    if self.collecting then
+        table.insert(self.collecting, entry)
+        return
+    end
+    table.insert(self.undo_stack, entry)
+    while #self.undo_stack > LIMIT do
+        table.remove(self.undo_stack, 1)
+    end
+    self:clear_redo()
+end
+
+-- Groups every mutation recorded until end_group() into a single undo step,
+-- so a bulk operation (for example postponing five reminders at once) is
+-- undone/redone as a whole. Nested groups fold into the outermost one.
+function M:begin_group()
+    self.group_depth = (self.group_depth or 0) + 1
+    if self.group_depth == 1 then
+        self.collecting = {}
+    end
+end
+
+function M:end_group()
+    if not self.group_depth or self.group_depth == 0 then
+        return
+    end
+    self.group_depth = self.group_depth - 1
+    if self.group_depth > 0 then
+        return
+    end
+    local entries = self.collecting or {}
+    self.collecting = nil
+    if #entries == 0 then
+        return
+    end
+    table.insert(self.undo_stack, #entries == 1 and entries[1] or { group = entries })
     while #self.undo_stack > LIMIT do
         table.remove(self.undo_stack, 1)
     end
@@ -185,22 +220,65 @@ end
 -- lets consecutive undo/redo of the same task keep working.
 function M:refresh(id, task, skip_custom)
     local current = business(capture(task))
+    local function anchor(entry, side)
+        for _, item in ipairs(entry.group or { entry }) do
+            if item.id == id and vim.deep_equal(business(item[side]), current) then
+                item.expected_revision = task.sync_revision
+            end
+        end
+    end
     for _, entry in ipairs(self.undo_stack) do
         if not skip_custom and entry.custom and entry.refresh then
             entry.refresh()
         end
-        if entry.id == id and vim.deep_equal(business(entry.after), current) then
-            entry.expected_revision = task.sync_revision
-        end
+        anchor(entry, "after")
     end
     for _, entry in ipairs(self.redo_stack) do
         if not skip_custom and entry.custom and entry.refresh then
             entry.refresh()
         end
-        if entry.id == id and vim.deep_equal(business(entry.before), current) then
-            entry.expected_revision = task.sync_revision
+        anchor(entry, "before")
+    end
+end
+
+-- Applies a grouped entry in one direction. Every member is verified before
+-- any write so a conflict refuses the whole group without partial restores.
+function M:apply_group(direction)
+    local undo = direction == "undo"
+    local source = undo and self.undo_stack or self.redo_stack
+    local target = undo and self.redo_stack or self.undo_stack
+    local entry = source[#source]
+    local from, to = undo and "after" or "before", undo and "before" or "after"
+    local store = self.service.store
+    for _, item in ipairs(entry.group) do
+        local current = store:get(item.id)
+        if not self:revision_ok(current, item.expected_revision) or not self:matches(current, item[from]) then
+            return nil, { history = "conflict" }
         end
     end
+    local restored = {}
+    local first, last, step = 1, #entry.group, 1
+    if undo then
+        first, last, step = #entry.group, 1, -1
+    end
+    for index = first, last, step do
+        local item = entry.group[index]
+        local ok, task = pcall(store.restore_snapshot, store, item.id, item[to], item.expected_revision)
+        if not ok or not task then
+            return nil, { history = "conflict" }
+        end
+        item.expected_revision = task.sync_revision
+        restored[#restored + 1] = task
+    end
+    table.remove(source)
+    target[#target + 1] = entry
+    for _, task in ipairs(restored) do
+        self:refresh(task.id, task)
+    end
+    local summary = vim.deepcopy(restored[#restored])
+    summary.title = string.format("%s (+%d)", summary.title, #restored - 1)
+    summary.group = restored
+    return summary
 end
 
 function M:pop_undo(restored)

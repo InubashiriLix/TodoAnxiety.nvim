@@ -17,6 +17,10 @@ function M.new(service, opts)
         dismiss = opts.dismiss or function()
             require("todo.ui.reminder_popup").close()
         end,
+        batch_presenter = opts.batch_presenter or function(tasks, handlers)
+            return require("todo.ui.reminder_batch").show(tasks, handlers)
+        end,
+        batch_threshold = opts.batch_threshold,
         play_sound = opts.play_sound or function()
             require("todo.sound").play(require("todo.config").get().reminders.sound)
         end,
@@ -27,46 +31,144 @@ function M.new(service, opts)
     }, M)
 end
 
+local function error_key(errors)
+    return errors and errors.revision and "postpone_conflict"
+        or errors and errors.eligible and "postpone_ineligible"
+        or errors and errors.duration and "postpone_invalid"
+        or errors and errors.id and "postpone_not_found"
+end
+
+local function error_text(ok, result, errors)
+    local i18n = require("todo.i18n")
+    local key = error_key(errors)
+    return key and i18n.t(key) or i18n.t("db_error", tostring(ok and vim.inspect(errors) or result))
+end
+
+-- Applies one reminder action to a presented task. Returns pcall-style
+-- ok, result, errors; a task whose revision moved since it was presented
+-- yields errors.revision = "conflict". `value` may be seconds or { at = epoch }.
+function M:_apply(task, action, value)
+    return pcall(function()
+        if self.service.store and self.service.store.get and task.sync_revision then
+            local current = self.service.store:get(task.id)
+            if not current or current.sync_revision ~= task.sync_revision then
+                return nil, { revision = "conflict" }
+            end
+        end
+        local now = self.now()
+        if action == "snooze" or action == "postpone" then
+            value = require("todo.quick_time").resolve(value, now)
+            if value == nil then
+                return nil, { duration = "invalid" }
+            end
+        end
+        if action == "complete" then
+            return self.service:complete_reminder(task.id, now)
+        elseif action == "archive" then
+            return self.service:archive(task.id)
+        elseif action == "snooze" then
+            return self.service:snooze(task.id, value, now)
+        elseif action == "postpone" then
+            return self.service:postpone(task.id, value, now, task.sync_revision)
+        end
+        return true
+    end)
+end
+
+function M:_batch_threshold()
+    local value = self.batch_threshold
+    if value == nil then
+        local ok, cfg = pcall(function()
+            return require("todo.config").get().reminders
+        end)
+        value = ok and cfg and cfg.batch_threshold
+    end
+    if type(value) ~= "number" or value < 2 then
+        return nil
+    end
+    return value
+end
+
+function M:_present_batch()
+    local tasks = self.queue
+    self.queue = {}
+    self.presenting = true
+    self.batch_ids = {}
+    for _, task in ipairs(tasks) do
+        self.batch_ids[task.id] = true
+    end
+    self.play_sound(tasks[1])
+    local closed = false
+    local handle = self.batch_presenter(tasks, {
+        now = self.now,
+        get = function(id)
+            return self.service.store and self.service.store.get and self.service.store:get(id) or nil
+        end,
+        apply = function(task, action, value)
+            return self:_apply(task, action, value)
+        end,
+        error_text = error_text,
+        batch = function(fn)
+            if self.service.batch then
+                return self.service:batch(fn)
+            end
+            return fn()
+        end,
+        after_change = function()
+            pcall(function()
+                require("todo.ui.panel").refresh()
+            end)
+            self:reschedule()
+        end,
+        on_close = function()
+            closed = true
+            for id in pairs(self.batch_ids or {}) do
+                self.pending_ids[id] = nil
+            end
+            self.batch, self.batch_ids = nil, nil
+            self.presenting = false
+            self:reconcile()
+            self:reschedule()
+            self:_drain()
+        end,
+    })
+    if not closed then
+        self.batch = handle or { append = function() end, close = function() end }
+    end
+end
+
 function M:_drain()
+    if self.batch then
+        if #self.queue > 0 then
+            local tasks = self.queue
+            self.queue = {}
+            for _, task in ipairs(tasks) do
+                self.batch_ids[task.id] = true
+            end
+            self.batch.append(tasks)
+        end
+        return
+    end
     if self.presenting or #self.queue == 0 then
         return
+    end
+    local threshold = self:_batch_threshold()
+    if threshold and #self.queue >= threshold then
+        return self:_present_batch()
     end
     local task = table.remove(self.queue, 1)
     self.presenting = true
     self.active_task = task
     self.play_sound(task)
     self.presenter(task, function(action, value)
-        local ok, result, errors = pcall(function()
-            if self.service.store and self.service.store.get and task.sync_revision then
-                local current = self.service.store:get(task.id)
-                if not current or current.sync_revision ~= task.sync_revision then
-                    if action == "postpone" then
-                        return nil, { revision = "conflict" }
-                    end
-                    return true
-                end
-            end
-            if action == "complete" then
-                return self.service:complete_reminder(task.id, self.now())
-            elseif action == "archive" then
-                return self.service:archive(task.id)
-            elseif action == "snooze" then
-                return self.service:snooze(task.id, value, self.now())
-            elseif action == "postpone" then
-                return self.service:postpone(task.id, value, self.now(), task.sync_revision)
-            end
-            return true
-        end)
+        local ok, result, errors = self:_apply(task, action, value)
+        -- A stale presentation only blocks postpone; other actions on a task
+        -- that changed elsewhere are silently ignored (previous behavior).
+        if ok and not result and errors and errors.revision and action ~= "postpone" then
+            result, errors = true, nil
+        end
         if not ok or not result then
-            local i18n = require("todo.i18n")
-            local key = errors and errors.revision and "postpone_conflict"
-                or errors and errors.eligible and "postpone_ineligible"
-                or errors and errors.duration and "postpone_invalid"
-                or errors and errors.id and "postpone_not_found"
-            vim.notify(
-                key and i18n.t(key) or i18n.t("db_error", tostring(ok and vim.inspect(errors) or result)),
-                vim.log.levels.ERROR
-            )
+            vim.notify(error_text(ok, result, errors), vim.log.levels.ERROR)
         elseif action == "postpone" and type(result) == "table" then
             vim.notify(
                 require("todo.i18n").t("postponed", require("todo.model").deadline_text(result)),
@@ -172,6 +274,10 @@ function M:stop()
     self.queue = {}
     if self.active_task then
         self.dismiss()
+    end
+    if self.batch then
+        self.batch.close()
+        self.batch, self.batch_ids, self.presenting = nil, nil, false
     end
     self.pending_ids = {}
     self.timer:stop()

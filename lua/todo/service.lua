@@ -380,6 +380,21 @@ function M:set_reminder_enabled(id, enabled)
     return self.store:set_reminder_enabled(id, enabled)
 end
 
+-- Runs fn with every recorded mutation folded into one undo step.
+function M:batch(fn)
+    local history = self.history
+    if not history then
+        return fn()
+    end
+    history:begin_group()
+    local ok, result, errors = pcall(fn)
+    history:end_group()
+    if not ok then
+        error(result, 0)
+    end
+    return result, errors
+end
+
 function M:can_undo()
     return self.history ~= nil and self.history:can_undo()
 end
@@ -399,6 +414,9 @@ function M:undo()
     local entry = history:peek_undo()
     if entry.custom then
         return history:apply_custom("undo")
+    end
+    if entry.group then
+        return history:apply_group("undo")
     end
     local current = self.store:get(entry.id)
     if not history:revision_ok(current, entry.expected_revision) or not history:matches(current, entry.after) then
@@ -420,6 +438,9 @@ function M:redo()
     local entry = history:peek_redo()
     if entry.custom then
         return history:apply_custom("redo")
+    end
+    if entry.group then
+        return history:apply_group("redo")
     end
     local current = self.store:get(entry.id)
     if not history:revision_ok(current, entry.expected_revision) or not history:matches(current, entry.before) then

@@ -75,7 +75,7 @@ function M.show(task, callback)
     local function alive()
         return not owner.closed and current == owner
     end
-    local show_main, open_duration
+    local show_main, open_duration, open_menu
     local function schedule_main()
         vim.schedule(function()
             if alive() then
@@ -158,6 +158,43 @@ function M.show(task, callback)
             return { title = i18n.t(action == "postpone" and "postpone_title" or "snooze"), actions = entries }
         end, { owner = owner })
     end
+    -- Quick choices first; "custom" falls back to the duration input above.
+    open_menu = function(action)
+        if not alive() then
+            return
+        end
+        if owner.component and owner.component.winid then
+            owner.component:unmount()
+        end
+        local quick_time = require("todo.quick_time")
+        local reminder = task.reminder or {}
+        local clock = config.get().reminders.postpone_time
+        local options = action == "postpone" and quick_time.postpone_options(os.time(), clock)
+            or quick_time.snooze_options(os.time(), clock, {
+                custom = duration.format(reminder.repeat_interval_seconds),
+            })
+        local menu
+        menu = require("todo.ui.quick_menu").open({
+            title = i18n.t(action == "postpone" and "postpone_title" or "snooze"),
+            options = options,
+            zindex = 210,
+            on_pick = function(option)
+                if not alive() or owner.component ~= menu then
+                    return
+                end
+                if not option then
+                    schedule_main()
+                elseif option.custom then
+                    open_duration(action, option.custom)
+                elseif option.at then
+                    finish(action, { at = option.at })
+                else
+                    finish(action, option.seconds)
+                end
+            end,
+        })
+        owner.component = menu
+    end
     show_main = function()
         if not alive() then
             return
@@ -174,7 +211,7 @@ function M.show(task, callback)
             }
             if eligible() then
                 entries[#entries + 1] =
-                    entry("p", L("Postpone deadline (1d default)", "延期截止时间（默认1d）"))
+                    entry("p", L("Postpone deadline (quick choices)", "延期截止时间（快捷选项）"))
             end
             entries[#entries + 1] = entry("a", L("Archive", "归档"))
             vim.list_extend(entries, require("todo.ui.history").actions())
@@ -224,11 +261,11 @@ function M.show(task, callback)
             end)
         end
         map("s", function()
-            open_duration("snooze", duration.format(reminder.repeat_interval_seconds))
+            open_menu("snooze")
         end)
         map("p", function()
             if eligible() then
-                open_duration("postpone", "1d")
+                open_menu("postpone")
             else
                 vim.notify(i18n.t("postpone_ineligible"), vim.log.levels.WARN)
             end

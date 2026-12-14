@@ -106,6 +106,14 @@ local defaults = {
     },
     reminders = {
         enabled = true,
+        -- Show one list window instead of one popup per task when at least
+        -- this many reminders are due at once. false disables the list.
+        batch_threshold = 3,
+        -- Time of day used by quick choices such as "tomorrow" / "next Monday".
+        postpone_time = "09:00",
+        -- "Spread" postpone choices in the batch list: distribute over this many
+        -- workdays, staggering tasks on the same day by step_minutes.
+        spread = { workdays = 3, step_minutes = 30 },
         sound = { path = "", command = false },
     },
 }
@@ -350,6 +358,30 @@ local function validate(opts)
         },
         reminders_enabled = { opts.reminders.enabled, "boolean" },
         reminder_sound_path = { opts.reminders.sound.path, "string" },
+        reminder_batch_threshold = {
+            opts.reminders.batch_threshold,
+            function(v)
+                return v == false or (type(v) == "number" and v >= 2 and v % 1 == 0)
+            end,
+            "integer >= 2 or false",
+        },
+        reminder_postpone_time = {
+            opts.reminders.postpone_time,
+            function(v)
+                return require("todo.quick_time").parse_clock(v) ~= nil
+            end,
+            "'HH:MM' string",
+        },
+        reminder_spread = {
+            opts.reminders.spread,
+            function(v)
+                local function int(n, low, high)
+                    return type(n) == "number" and n % 1 == 0 and n >= low and n <= high
+                end
+                return type(v) == "table" and int(v.workdays, 1, 20) and int(v.step_minutes, 1, 720)
+            end,
+            "{ workdays = 1..20, step_minutes = 1..720 }",
+        },
     })
     require("todo.ui.daily_keys").validate(opts.ui.daily_keys)
     local command = opts.reminders.sound.command

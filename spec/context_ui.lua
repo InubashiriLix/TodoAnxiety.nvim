@@ -94,6 +94,10 @@ test("reminder postpone default, invalid input retry, cancellation and help", fu
     settle()
     local owner = assert(popup.inspect_state())
     press("p")
+    local menu = owner.component
+    local menu_text = table.concat(vim.api.nvim_buf_get_lines(menu.bufnr, 0, -1, false), "\n")
+    assert(menu_text:find("[t]", 1, true) and menu_text:find("[c]", 1, true), "p opens quick choices")
+    press("c")
     local input = owner.component
     assert(vim.api.nvim_buf_get_lines(input.bufnr, 0, 1, false)[1] == "1d")
     press("<F1>")
@@ -109,6 +113,7 @@ test("reminder postpone default, invalid input retry, cancellation and help", fu
     assert(action == nil and popup.inspect_state() == owner)
     assert(owner.component ~= retry, "cancel returns to main reminder")
     press("p")
+    press("c")
     local custom = owner.component
     vim.api.nvim_buf_set_lines(custom.bufnr, 0, -1, false, { "2h" })
     press("i<CR>")

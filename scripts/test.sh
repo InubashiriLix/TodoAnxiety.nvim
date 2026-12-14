@@ -64,6 +64,7 @@ fi
 
 if [[ -d "$nui_path" ]]; then
   nvim "${args[@]}" -l spec/postpone_ui.lua
+  nvim "${args[@]}" -l spec/reminder_batch.lua
   nvim "${args[@]}" -l spec/context_ui.lua
   nvim "${args[@]}" --cmd "set columns=140 lines=45" -l spec/wide.lua
 fi

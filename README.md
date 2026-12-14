@@ -387,11 +387,27 @@ N minutes, hours, or days. The repeat interval remembers its last value. Press
 typing compact values such as `5m` directly.
 
 When due, todo.nvim plays a sound and focuses a reminder popup: `d` completes
-the occurrence, `s` snoozes by a relative duration, `p` postpones an overdue
-ordinary task with a `1d` default, `a` archives,
+the occurrence, `s` snoozes, `p` postpones an overdue ordinary task, `a` archives,
 and `q` closes only the current popup. Unhandled items continue at their own
 repeat interval. Missed reminders fire immediately when Neovim starts or the
 machine resumes; no sound can play while Neovim is completely stopped.
+
+When three or more reminders are due at once (for example after a weekend), a
+single **batch list** replaces the popup stack. Each row shows priority, title
+and how long it has been overdue. `d` / `p` / `s` / `a` act on the cursor row,
+or on every row selected with `Space` (Visual-mode `Space` toggles a range, `*`
+selects all). `P` / `S` postpone or snooze every open row at once. Postpone
+offers quick choices — `+1 day` (Enter), `+1 hour`, tomorrow, Friday or next
+Monday at `reminders.postpone_time`, or a custom duration. With several tasks it
+can also **spread** them so they do not all come due together again: `x` spreads
+them over the next `reminders.spread.workdays` workdays (weekends skipped), and
+`i` schedules them from tomorrow morning one every `reminders.spread.step_minutes`.
+Snooze offers 15m, 1h, 3h, tomorrow morning or custom. The single reminder popup
+uses the same quick choices for `p` and `s`. Handled rows stay struck through so you can
+see what changed, and each bulk action is a single `U` undo step. Reminders that
+fire while the list is open are appended to it. `q` closes the list; untouched
+items remind again at their own interval. Set `reminders.batch_threshold =
+false` to keep one popup per task.
 
 The add/edit form uses separate controls instead of parsing a text buffer:
 
@@ -465,6 +481,9 @@ require("todo").setup({
   },
   reminders = {
     enabled = true,
+    batch_threshold = 3, -- 3+ due at once opens one list; false = one popup each
+    postpone_time = "09:00", -- time used by "tomorrow" / "Friday" / "next Monday"
+    spread = { workdays = 3, step_minutes = 30 }, -- batch "spread" postpone choices
     sound = {
       path = "/path/to/reminder.ogg",
       command = { "mpv", "--no-video", "--really-quiet" },

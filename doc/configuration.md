@@ -71,7 +71,12 @@ require('todo').setup({
     clipboard_command = false,
     viewer = false,
   },
-  reminders = { enabled = true },
+  reminders = {
+    enabled = true,
+    batch_threshold = 3, -- 同时到期 ≥3 个时合并成一个列表；false 恢复逐个弹窗
+    postpone_time = "09:00", -- “明天／周五／下周一”快捷选项使用的时刻
+    spread = { workdays = 3, step_minutes = 30 }, -- 批量“错开延期”：工作日数／同日间隔分钟
+  },
 })
 ```
 
