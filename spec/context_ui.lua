@@ -90,7 +90,11 @@ end
 test("reminder postpone default, invalid input retry, cancellation and help", function()
     local popup = require("todo.ui.reminder_popup")
     local action, value
-    popup.show(overdue(), function(a, v) action, value = a, v end)
+    local callbacks = 0
+    popup.show(overdue(), function(a, v)
+        callbacks = callbacks + 1
+        action, value = a, v
+    end)
     settle()
     local owner = assert(popup.inspect_state())
     press("p")
@@ -106,18 +110,28 @@ test("reminder postpone default, invalid input retry, cancellation and help", fu
     assert(owner.component == input and vim.api.nvim_get_current_win() == input.winid)
     vim.api.nvim_buf_set_lines(input.bufnr, 0, -1, false, { "0m" })
     press("i<CR>")
-    assert(action == nil and popup.inspect_state() == owner)
+    assert(action == nil and value == nil and callbacks == 0 and popup.inspect_state() == owner)
     local retry = owner.component
-    assert(retry ~= input and vim.api.nvim_buf_get_lines(retry.bufnr, 0, 1, false)[1] == "0m")
+    assert(retry ~= input, "invalid input must reopen a distinct prompt")
+    assert(retry.bufnr and vim.api.nvim_buf_is_valid(retry.bufnr), "retry buffer must be live")
+    assert(retry.winid and vim.api.nvim_win_is_valid(retry.winid), "retry window must be live")
+    assert(vim.api.nvim_get_current_win() == retry.winid, "retry prompt must have focus")
+    -- NUI populates default_value on its first InsertEnter. The scheduled retry
+    -- mounts during press()'s vim.wait, before -l returns to the input loop.
+    -- Drive that real event, without injecting the expected duration text.
+    if vim.fn.mode() == "n" then press("i") end
+    assert(vim.deep_equal(vim.api.nvim_buf_get_lines(retry.bufnr, 0, -1, false), { "0m" }))
+    assert(action == nil and value == nil and callbacks == 0 and popup.inspect_state() == owner)
     press("<Esc>")
-    assert(action == nil and popup.inspect_state() == owner)
+    assert(action == nil and value == nil and callbacks == 0 and popup.inspect_state() == owner)
     assert(owner.component ~= retry, "cancel returns to main reminder")
+    assert(vim.api.nvim_get_current_win() == owner.component.winid, "cancel must focus the main reminder")
     press("p")
     press("c")
     local custom = owner.component
     vim.api.nvim_buf_set_lines(custom.bufnr, 0, -1, false, { "2h" })
     press("i<CR>")
-    assert(action == "postpone" and value == 7200)
+    assert(action == "postpone" and value == 7200 and callbacks == 1)
     assert(popup.inspect_state() == nil)
     popup.show(overdue("notice"), function(a) action = a end)
     settle()

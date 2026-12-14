@@ -356,19 +356,53 @@ test("cancel via Esc, Ctrl-q and q writes nothing and restores the origin", func
 end)
 
 test("invalid duration writes nothing and reopens prefilled", function()
-    local store, _, panel = scenario({ task() })
-    local before = store:get(1)
-    press_postpone(panel)
-    local input = assert(wait_transient(panel))
-    set_input(input, "0m")
-    submit(input)
-    assert(vim.wait(600, function()
-        local reopened = transient(panel)
-        return reopened ~= nil and input_lines(reopened)[1] == "0m"
-    end), "invalid duration should reopen the input prefilled with the bad value")
-    eq(store:get(1), before, "invalid duration must not write")
-    eq(store.writes, 0, "invalid duration must not write")
-    panel.close()
+    for _, action in ipairs({ "retry", "<Esc>", "<C-q>", "q" }) do
+        local store, _, panel = scenario({ task() })
+        local before = store:get(1)
+        local origin = vim.api.nvim_get_current_win()
+        press_postpone(panel)
+        local input = assert(wait_transient(panel))
+        set_input(input, "0m")
+        submit(input)
+        local reopened = assert(wait_transient(panel, 600), "invalid duration should reopen the input")
+        assert(reopened ~= input, "invalid duration should replace the submitted input")
+        eq(store:get(1), before, "invalid duration must not write")
+        eq(store.writes, 0, "invalid duration must not write")
+        eq(RECONCILE, 0, "invalid duration must not reconcile reminders")
+
+        -- NUI fills default_value on InsertEnter, not mount. vim.wait runs the
+        -- scheduled reopen, but -l has not returned to the editor's input loop
+        -- to enter insert mode. Drive that real event without supplying text.
+        if vim.fn.mode() == "n" then
+            press("i")
+        end
+        eq(input_lines(reopened), { "0m" }, "invalid duration should reopen prefilled with the bad value")
+        eq(store:get(1), before, "prefilling invalid duration must not write")
+        eq(store.writes, 0, "prefilling invalid duration must not write")
+
+        if action == "retry" then
+            set_input(reopened, "2h")
+            local t0 = os.time()
+            submit(reopened)
+            assert(vim.wait(600, function()
+                return store.writes > 0
+            end), "correcting a reopened input should submit")
+            assert_deadline_near(store:get(1), 7200, t0, os.time(), "corrected 2h")
+            eq(store.writes, 1, "only the corrected retry should write")
+            eq(RECONCILE, 1, "only the corrected retry should reconcile reminders")
+        else
+            leave_insert()
+            press(action)
+            assert(vim.wait(400, function()
+                return transient(panel) == nil and vim.api.nvim_get_current_win() == origin
+            end), action .. " should cancel the reopened input and restore the origin")
+            eq(store:get(1), before, action .. " after invalid duration must not write")
+            eq(store.writes, 0, action .. " after invalid duration must not write")
+            eq(RECONCILE, 0, action .. " after invalid duration must not reconcile reminders")
+        end
+        assert(panel.is_open(), "panel should stay usable after invalid input")
+        panel.close()
+    end
 end)
 
 test("header has no postpone action", function()
